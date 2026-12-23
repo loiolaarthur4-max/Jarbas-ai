@@ -1,13 +1,13 @@
+import hashlib
 import streamlit as st
 from google import genai
 from google.genai import errors, types
 
 st.set_page_config(page_title="Agente", page_icon="🤖")
 
-if "messages" not in st.session_state:
-    st.session_state.messages = []
-if "transcript" not in st.session_state:
-    st.session_state.transcript = ""
+st.session_state.setdefault("messages", [])
+st.session_state.setdefault("transcript", "")
+st.session_state.setdefault("last_audio_hash", "")
 
 with st.sidebar:
     api_key = st.text_input("Gemini API Key", type="password").strip()
@@ -23,18 +23,21 @@ with st.sidebar:
     if st.button("Limpar"):
         st.session_state.messages = []
         st.session_state.transcript = ""
+        st.session_state.last_audio_hash = ""
         st.rerun()
 
 st.title("Agente")
 
-# --- Interface de microfone e transcrição ---
 with st.expander("🎙️ Microfone (transcrever)", expanded=True):
     audio = st.audio_input("Grave sua voz")
+    audio_bytes = audio.getvalue() if audio is not None else b""
+    audio_hash = hashlib.sha256(audio_bytes).hexdigest() if audio_bytes else ""
+
     col_t1, col_t2 = st.columns(2)
     with col_t1:
         transcrever_btn = st.button(
             "Transcrever áudio",
-            disabled=(audio is None),
+            disabled=(not audio_bytes),
             use_container_width=True,
         )
     with col_t2:
@@ -44,40 +47,42 @@ with st.expander("🎙️ Microfone (transcrever)", expanded=True):
             use_container_width=True,
         )
 
-    if transcrever_btn and audio is not None:
+    if transcrever_btn and audio_bytes:
         if not api_key:
             st.error("Cole sua Gemini API Key na barra lateral.")
+        elif audio_hash == st.session_state.last_audio_hash and st.session_state.transcript:
+            st.info("Esse áudio já foi transcrito.")
         else:
             with st.spinner("Transcrevendo..."):
                 try:
                     with genai.Client(api_key=api_key) as client:
                         audio_part = types.Part.from_bytes(
-                            data=audio.getvalue(),
+                            data=audio_bytes,
                             mime_type=audio.type or "audio/wav",
                         )
                         resp = client.models.generate_content(
                             model=model_name,
                             contents=[
-                                "Transcreva exatamente o que foi dito neste áudio em português. Retorne apenas o texto transcrito.",
                                 audio_part,
+                                "Output ONLY the verbatim spoken words from the audio in Portuguese. No quotes, no explanations.",
                             ],
+                            config=types.GenerateContentConfig(temperature=0),
                         )
-                    st.session_state.transcript = (resp.text or "").strip()
+                    st.session_state.transcript = (resp.text or "").strip().strip('"')
+                    st.session_state.last_audio_hash = audio_hash
                     st.rerun()
                 except errors.APIError as e:
                     st.error(f"Erro da API ({e.code}): {e.message}")
                 except Exception as e:
                     st.error(f"Erro ao transcrever: {e}")
 
-    transcript_edit = st.text_area(
+    st.session_state.transcript = st.text_area(
         "Transcrição",
         value=st.session_state.transcript,
         height=75,
         placeholder="O texto transcrito aparece aqui...",
     )
-    st.session_state.transcript = transcript_edit
 
-# --- Histórico ---
 for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
         st.markdown(msg["content"])
